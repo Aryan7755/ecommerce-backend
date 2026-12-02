@@ -48,6 +48,9 @@ public class OrderService {
 
         Address address = addressRepository.findById(addressId)
                 .orElseThrow(() -> new ResourceNotFoundException("Address not found"));
+        if (!address.getUser().getEmail().equals(userEmail)) {
+            throw new SecurityException("Cannot use another user's address");
+        }
 
         Cart cart = cartService.getCart(userEmail);
         if (cart.getItems().isEmpty()) {
