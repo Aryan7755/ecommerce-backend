@@ -5,36 +5,40 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 public class ProductControllerIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
+    @Autowired private ObjectMapper objectMapper;
 
-    private String registerAndLogin(String email, String role) throws Exception {
-       String registerBody = String.format(
+    /** Registers a normal user (role USER) and returns their access token. */
+    private String registerAndLogin(String email) throws Exception {
+        String registerBody = String.format(
                 "{\"name\":\"Test\",\"email\":\"%s\",\"password\":\"password123\"}", email);
 
-       mockMvc.perform(
-               post("/api/auth/register")
-                       .contentType(MediaType.APPLICATION_JSON)
-                       .content(registerBody)).andExpect(status().isOk());
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(registerBody))
+                .andExpect(status().isOk());
 
-       var loginResult = mockMvc.perform(post("/api/auth/login")
+        var loginResult = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(String.format(
                                 "{\"email\":\"%s\",\"password\":\"password123\"}", email)))
                 .andReturn();
 
-       return loginResult.getResponse().getContentAsString();
+        return objectMapper.readTree(loginResult.getResponse().getContentAsString())
+                .get("accessToken").asText();
     }
 
     @Test
     void regularUser_cannotCreateProduct_returns403() throws Exception {
-        String response = registerAndLogin("user@test.com", "USER");
-        String token = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
-                .readTree(response).get("accessToken").asText();
+        String token = registerAndLogin("user@test.com");
 
         String productBody = """
                 {"name":"Test Product","price":10.0,"stockQuantity":5,"categoryId":1}
@@ -52,6 +56,4 @@ public class ProductControllerIntegrationTest extends AbstractIntegrationTest {
         mockMvc.perform(get("/api/products"))
                 .andExpect(status().isOk());
     }
-
-
 }
