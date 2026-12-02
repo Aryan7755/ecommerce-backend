@@ -1,29 +1,29 @@
 package com.aryan.ecommerce_backend.order.controller;
 
 import com.aryan.ecommerce_backend.AbstractIntegrationTest;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
+import com.aryan.ecommerce_backend.product.entity.Category;
+import com.aryan.ecommerce_backend.product.entity.Product;
+import com.aryan.ecommerce_backend.product.repository.CategoryRepository;
+import com.aryan.ecommerce_backend.product.repository.ProductRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.ObjectMapper;
 
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import java.math.BigDecimal;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class CheckoutIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
-
-    @Autowired
-    private com.aryan.ecommerce_backend.product.repository.CategoryRepository categoryRepository;
-
-    @Autowired
-    private com.aryan.ecommerce_backend.product.repository.ProductRepository productRepository;
+    @Autowired private CategoryRepository categoryRepository;
+    @Autowired private ProductRepository productRepository;
 
     @Test
     void fullCheckoutFlow_registerToOrder() throws Exception {
@@ -40,15 +40,14 @@ class CheckoutIntegrationTest extends AbstractIntegrationTest {
         String token = objectMapper.readTree(loginResult.getResponse().getContentAsString())
                 .get("accessToken").asText();
 
-        var category = categoryRepository.save(
-                com.aryan.ecommerce_backend.product.entity.Category.builder()
-                        .name("Test Category")
-                        .build());
+        // Test data: a category and a product with 100 in stock
+        Category category = categoryRepository.save(
+                Category.builder().name("Test Category").build());
 
-        productRepository.save(
-                com.aryan.ecommerce_backend.product.entity.Product.builder()
+        Product product = productRepository.save(
+                Product.builder()
                         .name("Test Product")
-                        .price(new java.math.BigDecimal("10.00"))
+                        .price(new BigDecimal("10.00"))
                         .stockQuantity(100)
                         .category(category)
                         .build());
@@ -63,11 +62,11 @@ class CheckoutIntegrationTest extends AbstractIntegrationTest {
         long addressId = objectMapper.readTree(addressResult.getResponse().getContentAsString())
                 .get("id").asLong();
 
-        // 4. Add to cart (assumes product id 1 exists)
+        // 4. Add to cart (uses the real id of the product we just saved)
         mockMvc.perform(post("/api/cart/items")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\":1,\"quantity\":1}"))
+                        .content(String.format("{\"productId\":%d,\"quantity\":1}", product.getId())))
                 .andExpect(status().isOk());
 
         // 5. Checkout
@@ -77,5 +76,11 @@ class CheckoutIntegrationTest extends AbstractIntegrationTest {
                         .content(String.format("{\"addressId\":%d}", addressId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PENDING"));
+
+        // 6. Checkout must have decremented the stock in the database
+        int stockAfter = productRepository.findById(product.getId())
+                .orElseThrow()
+                .getStockQuantity();
+        assertEquals(99, stockAfter);
     }
 }
