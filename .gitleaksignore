@@ -1,0 +1,5 @@
+# Old JWT signing key, rotated and never deployed anywhere
+763a5cd34b046bebd9a8a5b956cb6bff5cdc4089:src/main/resources/application.yml:generic-api-key:17
+041688c727d46cff0e2bb3b8a7c70be6574eb1e2:src/main/resources/application.yml:generic-api-key:16
+# Fake key used only by the test configuration
+d9f0e4883127ec84b7b1b537ef9877ad546e7a61:src/test/resources/application.yml:generic-api-key:2
