@@ -172,10 +172,13 @@ class OrderServiceFailureTest {
 
     @Test
     void checkout_twoProducts_snapshotsPricesDecrementsStockAndClearsCart() {
+        phone.setId(1L);
+        laptop.setId(2L);
         Cart cart = emptyCart();
         addToCart(cart, phone, 2);   // 2 x 500
         addToCart(cart, laptop, 1);  // 1 x 4000
         givenCheckoutPrerequisites(cart);
+        when(productRepository.decrementStock(anyLong(), anyInt())).thenReturn(1);
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
         Order order = orderService.checkout(EMAIL, 5L);
@@ -183,13 +186,31 @@ class OrderServiceFailureTest {
         assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
         assertThat(order.getTotalAmount()).isEqualByComparingTo("5000");
         assertThat(order.getItems()).hasSize(2);
-        assertThat(phone.getStockQuantity()).isEqualTo(8);
-        assertThat(laptop.getStockQuantity()).isEqualTo(4);
+        verify(productRepository).decrementStock(1L, 2);   // phone, quantity 2
+        verify(productRepository).decrementStock(2L, 1);   // laptop, quantity 1
         verify(cartService).clearCart(EMAIL);
 
         // Price snapshot: a later price change must not touch past orders.
         phone.setPrice(new BigDecimal("999"));
         assertThat(order.getItems().get(0).getPriceAtPurchase()).isEqualByComparingTo("500");
+    }
+
+    @Test
+    void checkout_stockTakenByAnotherBuyerMeanwhile_throwsAndDoesNotSaveOrder() {
+        // The early stock check passes (10 >= 2), but between that check and the
+        // update another buyer took the stock, so the atomic decrement updates 0 rows.
+        phone.setId(1L);
+        Cart cart = emptyCart();
+        addToCart(cart, phone, 2);
+        givenCheckoutPrerequisites(cart);
+        when(productRepository.decrementStock(1L, 2)).thenReturn(0);
+
+        assertThatThrownBy(() -> orderService.checkout(EMAIL, 5L))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Phone");
+
+        verify(orderRepository, never()).save(any());
+        verify(cartService, never()).clearCart(anyString());
     }
 
     // =====================================================

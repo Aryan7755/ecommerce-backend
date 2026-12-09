@@ -21,12 +21,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.math.BigDecimal;
 
 @Service
 @RequiredArgsConstructor
 public class OrderService {
+
+    private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 64;
 
     private final OrderRepository orderRepository;
     private final CartService cartService;
@@ -41,13 +44,36 @@ public class OrderService {
             OrderStatus.CANCELLED, Set.of()
     );
 
+    /** Checkout without an idempotency key (kept for internal callers and unit tests). */
     @Transactional
     public Order checkout(String userEmail, Long addressId) {
+        return checkout(userEmail, addressId, null);
+    }
+
+    /**
+     * Places an order from the user's cart.
+     * If idempotencyKey was already used by this user, the original order is returned
+     * and nothing else happens (no second order, no second stock decrement).
+     */
+    @Transactional
+    public Order checkout(String userEmail, Long addressId, String rawIdempotencyKey) {
+        String idempotencyKey = normalizeKey(rawIdempotencyKey);
+
         User user = userRepository.findByEmail(userEmail)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
+        // A retry must get the original order back even though the cart is empty by now.
+        if (idempotencyKey != null) {
+            Optional<Order> alreadyPlaced =
+                    orderRepository.findByUserIdAndIdempotencyKey(user.getId(), idempotencyKey);
+            if (alreadyPlaced.isPresent()) {
+                return alreadyPlaced.get();
+            }
+        }
+
         Address address = addressRepository.findById(addressId)
                 .orElseThrow(() -> new ResourceNotFoundException("Address not found"));
+
         if (!address.getUser().getEmail().equals(userEmail)) {
             throw new SecurityException("Cannot use another user's address");
         }
@@ -57,10 +83,9 @@ public class OrderService {
             throw new BadRequestException("Cart is empty");
         }
 
-        // Re-validate stock at checkout time — items in cart may have been
-        // added minutes/hours ago; another user could have bought the
-        // last units in the meantime. This is why we check again here,
-        // not just trust the cart's earlier validation.
+        // Early check for a quick, friendly failure. This is NOT the real protection:
+        // another buyer can still take the stock after this loop. The atomic
+        // decrementStock() call below is what actually prevents overselling.
         for (CartItem cartItem : cart.getItems()) {
             Product product = cartItem.getProduct();
             if (product.getStockQuantity() < cartItem.getQuantity()) {
@@ -73,6 +98,7 @@ public class OrderService {
                 .user(user)
                 .address(address)
                 .status(OrderStatus.PENDING)
+                .idempotencyKey(idempotencyKey)
                 .build();
 
         BigDecimal total = BigDecimal.ZERO;
@@ -92,9 +118,13 @@ public class OrderService {
             total = total.add(product.getPrice()
                     .multiply(BigDecimal.valueOf(cartItem.getQuantity())));
 
-            // Decrement stock now, inside the same transaction
-            product.setStockQuantity(product.getStockQuantity() - cartItem.getQuantity());
-            productRepository.save(product);
+            // Atomic decrement: the database checks and subtracts in one step.
+            // 0 rows updated means someone else took the stock first.
+            int updated = productRepository.decrementStock(product.getId(), cartItem.getQuantity());
+            if (updated == 0) {
+                throw new IllegalStateException(
+                        "Insufficient stock for product: " + product.getName());
+            }
         }
 
         order.setTotalAmount(total);
@@ -103,6 +133,35 @@ public class OrderService {
         cartService.clearCart(userEmail);
 
         return order;
+    }
+
+    /**
+     * Used by the controller after a race: two requests with the same key arrived together,
+     * the database accepted only one insert, and the loser needs to return the winner's order.
+     */
+    @Transactional(readOnly = true)
+    public Optional<Order> findByIdempotencyKey(String userEmail, String rawIdempotencyKey) {
+        String key = normalizeKey(rawIdempotencyKey);
+        if (key == null) {
+            return Optional.empty();
+        }
+        return userRepository.findByEmail(userEmail)
+                .flatMap(user -> orderRepository.findByUserIdAndIdempotencyKey(user.getId(), key));
+    }
+
+    private static String normalizeKey(String key) {
+        if (key == null) {
+            return null;
+        }
+        String trimmed = key.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new BadRequestException(
+                    "Idempotency-Key must be at most " + MAX_IDEMPOTENCY_KEY_LENGTH + " characters");
+        }
+        return trimmed;
     }
 
 
