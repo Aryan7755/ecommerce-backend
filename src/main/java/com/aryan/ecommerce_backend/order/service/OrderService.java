@@ -21,12 +21,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.math.BigDecimal;
 
 @Service
 @RequiredArgsConstructor
 public class OrderService {
+
+    private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 64;
 
     private final OrderRepository orderRepository;
     private final CartService cartService;
@@ -41,10 +44,32 @@ public class OrderService {
             OrderStatus.CANCELLED, Set.of()
     );
 
+    /** Checkout without an idempotency key (kept for internal callers and unit tests). */
     @Transactional
     public Order checkout(String userEmail, Long addressId) {
+        return checkout(userEmail, addressId, null);
+    }
+
+    /**
+     * Places an order from the user's cart.
+     * If idempotencyKey was already used by this user, the original order is returned
+     * and nothing else happens (no second order, no second stock decrement).
+     */
+    @Transactional
+    public Order checkout(String userEmail, Long addressId, String rawIdempotencyKey) {
+        String idempotencyKey = normalizeKey(rawIdempotencyKey);
+
         User user = userRepository.findByEmail(userEmail)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+
+        // A retry must get the original order back even though the cart is empty by now.
+        if (idempotencyKey != null) {
+            Optional<Order> alreadyPlaced =
+                    orderRepository.findByUserIdAndIdempotencyKey(user.getId(), idempotencyKey);
+            if (alreadyPlaced.isPresent()) {
+                return alreadyPlaced.get();
+            }
+        }
 
         Address address = addressRepository.findById(addressId)
                 .orElseThrow(() -> new ResourceNotFoundException("Address not found"));
@@ -73,6 +98,7 @@ public class OrderService {
                 .user(user)
                 .address(address)
                 .status(OrderStatus.PENDING)
+                .idempotencyKey(idempotencyKey)
                 .build();
 
         BigDecimal total = BigDecimal.ZERO;
@@ -107,6 +133,35 @@ public class OrderService {
         cartService.clearCart(userEmail);
 
         return order;
+    }
+
+    /**
+     * Used by the controller after a race: two requests with the same key arrived together,
+     * the database accepted only one insert, and the loser needs to return the winner's order.
+     */
+    @Transactional(readOnly = true)
+    public Optional<Order> findByIdempotencyKey(String userEmail, String rawIdempotencyKey) {
+        String key = normalizeKey(rawIdempotencyKey);
+        if (key == null) {
+            return Optional.empty();
+        }
+        return userRepository.findByEmail(userEmail)
+                .flatMap(user -> orderRepository.findByUserIdAndIdempotencyKey(user.getId(), key));
+    }
+
+    private static String normalizeKey(String key) {
+        if (key == null) {
+            return null;
+        }
+        String trimmed = key.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new BadRequestException(
+                    "Idempotency-Key must be at most " + MAX_IDEMPOTENCY_KEY_LENGTH + " characters");
+        }
+        return trimmed;
     }
 
 
