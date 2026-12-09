@@ -48,6 +48,7 @@ public class OrderService {
 
         Address address = addressRepository.findById(addressId)
                 .orElseThrow(() -> new ResourceNotFoundException("Address not found"));
+
         if (!address.getUser().getEmail().equals(userEmail)) {
             throw new SecurityException("Cannot use another user's address");
         }
@@ -57,10 +58,9 @@ public class OrderService {
             throw new BadRequestException("Cart is empty");
         }
 
-        // Re-validate stock at checkout time — items in cart may have been
-        // added minutes/hours ago; another user could have bought the
-        // last units in the meantime. This is why we check again here,
-        // not just trust the cart's earlier validation.
+        // Early check for a quick, friendly failure. This is NOT the real protection:
+        // another buyer can still take the stock after this loop. The atomic
+        // decrementStock() call below is what actually prevents overselling.
         for (CartItem cartItem : cart.getItems()) {
             Product product = cartItem.getProduct();
             if (product.getStockQuantity() < cartItem.getQuantity()) {
@@ -92,9 +92,13 @@ public class OrderService {
             total = total.add(product.getPrice()
                     .multiply(BigDecimal.valueOf(cartItem.getQuantity())));
 
-            // Decrement stock now, inside the same transaction
-            product.setStockQuantity(product.getStockQuantity() - cartItem.getQuantity());
-            productRepository.save(product);
+            // Atomic decrement: the database checks and subtracts in one step.
+            // 0 rows updated means someone else took the stock first.
+            int updated = productRepository.decrementStock(product.getId(), cartItem.getQuantity());
+            if (updated == 0) {
+                throw new IllegalStateException(
+                        "Insufficient stock for product: " + product.getName());
+            }
         }
 
         order.setTotalAmount(total);
