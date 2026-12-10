@@ -7,6 +7,7 @@ A production-oriented REST API for an e-commerce platform, built with **Spring B
 ![MySQL](https://img.shields.io/badge/MySQL-8.0-blue)
 ![Docker](https://img.shields.io/badge/Docker-ready-2496ED)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
+![CI](https://github.com/Aryan7755/ecommerce-backend/actions/workflows/ci.yml/badge.svg)
 
 ---
 
