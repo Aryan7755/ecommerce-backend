@@ -35,5 +35,16 @@ server:
   error:
     include-message: never
     include-stacktrace: never
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
 
 
+logging:
+  pattern:
+    level: "%5p [%X{requestId:-}]"
